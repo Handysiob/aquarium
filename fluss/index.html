@@ -27,7 +27,8 @@ const fc = ctx;
 const rnd = (a, b) => a + Math.random() * (b - a);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const SIZE_EXP = 0.8, SCENE_SC = 0.85;                  // Groessenverhaeltnis der Arten (siehe spawn)
-const BG_SCALE = 0.75;                // Hintergrund in geringerer Aufloesung (schont den Fire TV Stick)
+const QUAL = [[1920, .75], [1600, .65], [1280, .6], [1120, .55]];   // Qualitaetsstufen: [max. Breite, Hintergrund-Aufloesung]; bei zu wenig fps geht es automatisch eine Stufe runter
+let qi = 1, BG_SCALE = QUAL[1][1], capFps = 1 / 31, qAcc = 0, qN = 0;                // Hintergrund in geringerer Aufloesung (schont den Fire TV Stick)
 let W = 1920, H = 1080, S = 1, gl = null, bgReady = false, uT = null;
 
 /* ---------- Szene: Fische pro Art (Anzahl, Zone, Verhalten) ---------- */
@@ -80,13 +81,13 @@ void main(){
   float rays=(r*.7+r2*.3)*(1.0-smoothstep(0.0,0.85,uv.y))*0.16;
   c+=vec3(.45,.8,.95)*rays;
   float topm=1.0-smoothstep(0.0,0.5,uv.y);
-  float rs=caustic(vec2(uv.x*uAsp*1.4,uv.y*2.4),tl*.9+7.0);
-  c+=vec3(.8,.95,1.0)*rs*.34*topm;
+  if(topm>0.02){ float rs=caustic(vec2(uv.x*uAsp*1.4,uv.y*2.4),tl*.9+7.0);
+  c+=vec3(.8,.95,1.0)*rs*.34*topm; }
   c*=1.0+.09*topm*sin(uv.x*34.0+uv.y*21.0-tl*2.2);                      // Glitzern der Oberflaeche                                   // bewegte Lichtreflexe an der Wasseroberflaeche
   float lum=dot(c,vec3(.3,.59,.11));
   float mask=smoothstep(.5,.8,uv.y)*smoothstep(.25,.65,lum);
-  float cs=caustic(vec2(uv.x*uAsp,uv.y)*.9,tl*.5+23.0);
-  c+=vec3(.7,.92,1.0)*cs*.38*mask;
+  if(mask>0.02){ float cs=caustic(vec2(uv.x*uAsp,uv.y)*.9,tl*.5+23.0);
+  c+=vec3(.7,.92,1.0)*cs*.38*mask; }
   c*=1.0-.38*pow(length((uv-.5)*vec2(1.0,1.15))*1.25,2.2);
   gl_FragColor=vec4(c,1.0);
 }`;
@@ -120,7 +121,7 @@ bgImg.src = (typeof RIFF_DATA !== "undefined") ? RIFF_DATA : "fish/fluss.jpg";  
 
 function layout() {
   const r = innerWidth / innerHeight;
-  W = Math.min(1920, Math.round(innerWidth * (devicePixelRatio || 1))); H = Math.round(W / r);
+  BG_SCALE = QUAL[qi][1]; W = Math.min(QUAL[qi][0], Math.round(innerWidth * (devicePixelRatio || 1))); H = Math.round(W / r);
   if (H > 1080) { H = 1080; W = Math.round(H * r); }
   S = H / 1080; fxc.width = W; fxc.height = H;
   bgc.width = Math.round(W * BG_SCALE); bgc.height = Math.round(H * BG_SCALE);
@@ -339,8 +340,12 @@ setTimeout(() => location.reload(), 6 * 3600 * 1000);         // gegen Speicherl
 let last = 0, acc = 0, T = 0;
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = Math.min(.1, (now - last) / 1000); last = now; acc += dt; if (acc < 1 / 31) return;
+  const dt = Math.min(.1, (now - last) / 1000); last = now; acc += dt; if (acc < capFps) return;
   const step = acc; acc = 0; T += step;
+  qAcc += step; if (++qN >= 45) {                      // zu langsam (< 24 fps)? -> automatisch geringere Aufloesung, zuletzt 19 fps
+    if (T > 4 && qAcc / qN > 1 / 24) { if (qi < QUAL.length - 1) { const ow = W, oh = H; qi++; layout(); const sx = W / ow, sy = H / oh;
+        for (const g of groups) { g.x *= sx; g.y *= sy; g.ty *= sy; } for (const f of fishes) { f.x *= sx; f.y *= sy; } for (const b of bubbles) { b.x *= sx; b.y *= sy; } } else capFps = 1 / 19; }
+    qAcc = 0; qN = 0; }
   drawBg(T * 0.5);   // Wasser/Licht halb so schnell
   ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, W, H);
   for (const g of groups) updateGroup(g, step);
