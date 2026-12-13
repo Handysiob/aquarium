@@ -1,0 +1,1 @@
+const FISH_META = [{"id": "regenbogenforelle_oncorhynchus_mykiss", "len": 0.45, "n": 16, "fw": 450, "fh": 171}, {"id": "katzenwels_ictalurus_punctatus", "len": 0.5, "n": 16, "fw": 451, "fh": 117}, {"id": "paradiesfisch_macropodus_opercularis", "len": 0.09, "n": 16, "fw": 449, "fh": 144}];

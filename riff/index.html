@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Riff-Aquarium</title>
+<style>
+html,body{margin:0;height:100%;background:#031a26;overflow:hidden;cursor:none}
+canvas{position:absolute;left:0;top:0;width:100%;height:100%;display:block}
+#msg{position:absolute;left:50%;bottom:7%;transform:translateX(-50%);font:500 26px/1.2 system-ui,"Segoe UI",Roboto,sans-serif;
+  color:#e6f3f5;background:rgba(5,26,36,.62);padding:14px 28px;border-radius:999px;opacity:0;transition:opacity 1.2s;white-space:nowrap}
+</style>
+</head>
+<body>
+<canvas id="bg"></canvas>
+<canvas id="fx"></canvas>
+<div id="msg"></div>
+<script src="fish/meta.js?v=3"></script>
+<script src="fish/riff.js?v=3"></script>
+<script>
+(() => {
+"use strict";
+const $ = id => document.getElementById(id);
+const bgc = $("bg"), fxc = $("fx"), ctx = fxc.getContext("2d");
+const fc = ctx;
+const rnd = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const SIZE_EXP = 0.8;                  // Groessenverhaeltnis der Arten (siehe spawn)
+const BG_SCALE = 0.75;                // Hintergrund in geringerer Aufloesung (schont den Fire TV Stick)
+let W = 1920, H = 1080, S = 1, gl = null, bgReady = false, uT = null;
+
+/* ---------- Szene: Fische pro Art (Anzahl, Zone, Verhalten) ---------- */
+// zone = [ymin, ymax] als Anteil der Hoehe; role: school | solo | bottom
+// Verstecke (Paare): Fische pendeln dazwischen. Hindernisse: Umrisse von Felsen/Korallen, die Fische der hinteren/mittleren Ebene verdecken (OCC).
+const HIDE = [{a: [330, 910], b: [1560, 930]}, {a: [365, 530], b: [1480, 640]}];
+const OCC = [];   // Verstecken abgeschaltet
+const CAST = {
+  // hide = Revier-Fisch: pendelt zwischen zwei Verstecken (HIDE) und verschwindet dort hinter einem Felsen; gewendet wird verdeckt
+  // groups = unabhaengige Gruppen, n = Tiere pro Gruppe, kind = solo | pair (Paar eng zusammen) | loose (lockere Gruppe) | school (Schwarm) | sit (sitzt am Boden)
+  doktorfisch_acanthurus_tractus:        {groups: 1, n: 2, kind: "loose",  zone: [.25, .62], speed: 46},
+  kaiserfisch_centropyge_argi:           {groups: 1, n: 2, kind: "pair", zone: [.50, .74], speed: 34},
+  falterfisch_chaetodon_striatus:        {groups: 1, n: 2, kind: "pair", zone: [.38, .70], speed: 30},
+  falterfisch_chaetodon_capistratus:     {groups: 1, n: 2, kind: "pair", zone: [.38, .70], speed: 30},
+  kardinalbarsch_astrapogon_puncticulatus:{groups: 2, n: 1, kind: "solo", zone: [.55, .76], speed: 30},
+  lippfisch_clepticus_parrae:            {groups: 1, n: 6, kind: "school", zone: [.20, .50], speed: 62},
+  lippfisch_doratonotus_megalepis:       {groups: 1, n: 1, kind: "solo", zone: [.64, .80], speed: 36},
+  riffbarsch_chromis_multilineata:       {groups: 1, n: 6, kind: "school", zone: [.28, .58], speed: 44},
+  zackenbarsch_epinephelus_guttatus:     {groups: 1, n: 1, kind: "solo", zone: [.60, .80], speed: 30},
+  feenbarsch_gramma_loreto:              {groups: 1, n: 2, kind: "pair", zone: [.58, .78], speed: 30},
+  lippfisch_halichoeres_garnoti:         {groups: 1, n: 1, kind: "solo", zone: [.40, .70], speed: 44},
+  grundel_elacatinus_saucrus:            {groups: 1, n: 2, kind: "sit",    zone: [.83, .88], speed: 0}
+};
+
+/* ---------- Hintergrund: WebGL (Wellen, Lichtstrahlen, Caustics) ---------- */
+const VS = "attribute vec2 p;varying vec2 vUv;void main(){vUv=vec2(p.x*.5+.5,.5-p.y*.5);gl_Position=vec4(p,0.,1.);}";
+const FS = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform sampler2D uTex; uniform float uT; uniform vec2 uCover; uniform float uAsp; varying vec2 vUv;
+float caustic(vec2 uv,float t){
+  vec2 p=mod(uv*6.28318,6.28318)-250.0; vec2 i=p; float c=1.0; const float inten=.005;
+  for(int n=0;n<4;n++){
+    float tt=t*(1.0-(3.5/float(n+1)));
+    i=p+vec2(cos(tt-i.x)+sin(tt+i.y),sin(tt-i.y)+cos(tt+i.x));
+    c+=1.0/length(vec2(p.x/(sin(i.x+tt)/inten),p.y/(cos(i.y+tt)/inten)));
+  }
+  c/=4.0; c=1.17-pow(c,1.4); return pow(abs(c),8.0);
+}
+void main(){
+  vec2 uv=vUv;
+  float top=1.0-smoothstep(0.0,0.62,uv.y);
+  float amp=0.0030+0.016*top;
+  vec2 q=uv;
+  q.x+=sin(uv.y*17.0+uT*.9+uv.x*3.0)*.0024*(1.0-top*.5)+sin(uT*.33)*.0012;     // sanftes Wogen im ganzen Riff (Seefaecher, Korallen)
+  q.y+=cos(uv.x*13.0-uT*.7)*.0014+cos(uT*.27)*.0010;
+  q.x+=sin(uv.y*26.0+uT*1.9+sin(uv.x*8.0+uT*.9)*1.6)*amp;
+  q.y+=sin(uv.x*22.0-uT*1.6+cos(uv.y*6.0+uT*.6)*1.6)*amp*.8;
+  q.x+=sin(uv.y*61.0-uT*2.6+uv.x*9.0)*amp*.35;
+  q.x+=sin(uv.y*140.0+uT*2.0)*0.0006;
+  q=uv+(q-uv)*0.75;   // Gesamtstaerke der Wasserbewegung (kleiner = ruhiger)
+  vec3 c=texture2D(uTex,(q-0.5)*uCover+0.5).rgb;
+  float tl=uT*.4;   // Licht (Strahlen, Glitzern, Kaustik) laeuft langsamer als die Verzerrung
+  float ang=uv.x*14.0+uv.y*5.0;
+  float r=sin(ang+tl*.25+sin(uv.x*4.0+tl*.13)*2.0)*.5+.5; r=r*r*r;
+  float r2=sin(ang*1.7-tl*.18+2.0)*.5+.5; r2=r2*r2;
+  float rays=(r*.7+r2*.3)*(1.0-smoothstep(0.0,0.85,uv.y))*0.16;
+  c+=vec3(.45,.8,.95)*rays;
+  float topm=1.0-smoothstep(0.0,0.5,uv.y);
+  float rs=caustic(vec2(uv.x*uAsp*1.4,uv.y*2.4),tl*.9+7.0);
+  c+=vec3(.8,.95,1.0)*rs*.34*topm;
+  c*=1.0+.09*topm*sin(uv.x*34.0+uv.y*21.0-tl*2.2);                      // Glitzern der Oberflaeche                                   // bewegte Lichtreflexe an der Wasseroberflaeche
+  float lum=dot(c,vec3(.3,.59,.11));
+  float mask=smoothstep(.5,.8,uv.y)*smoothstep(.25,.65,lum);
+  float cs=caustic(vec2(uv.x*uAsp,uv.y)*.9,tl*.5+23.0);
+  c+=vec3(.7,.92,1.0)*cs*.38*mask;
+  c*=1.0-.38*pow(length((uv-.5)*vec2(1.0,1.15))*1.25,2.2);
+  gl_FragColor=vec4(c,1.0);
+}`;
+function initGL() {
+  gl = bgc.getContext("webgl", {antialias: false, alpha: false, preserveDrawingBuffer: true}) || bgc.getContext("experimental-webgl");
+  if (!gl) return false;
+  const sh = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o);
+    if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); return o; };
+  try {
+    const pr = gl.createProgram(); gl.attachShader(pr, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, FS));
+    gl.linkProgram(pr); gl.useProgram(pr);
+    const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(pr, "p"); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    uT = gl.getUniformLocation(pr, "uT");
+    gl._cover = gl.getUniformLocation(pr, "uCover"); gl._asp = gl.getUniformLocation(pr, "uAsp");
+    gl.uniform1i(gl.getUniformLocation(pr, "uTex"), 0);
+  } catch (e) { console.warn("Shader:", e); gl = null; return false; }
+  return true;
+}
+const bgImg = new Image();
+bgImg.onload = () => {
+  if (gl) {
+    const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, bgImg);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+  }
+  bgReady = true; layout();
+};
+bgImg.src = (typeof RIFF_DATA !== "undefined") ? RIFF_DATA : "fish/riff.jpg";   // eingebettet: geht auch per Doppelklick (file://)
+
+function layout() {
+  const r = innerWidth / innerHeight;
+  W = Math.min(1920, Math.round(innerWidth * (devicePixelRatio || 1))); H = Math.round(W / r);
+  if (H > 1080) { H = 1080; W = Math.round(H * r); }
+  S = H / 1080; fxc.width = W; fxc.height = H;
+  bgc.width = Math.round(W * BG_SCALE); bgc.height = Math.round(H * BG_SCALE);
+  if (gl && bgReady) {
+    gl.viewport(0, 0, bgc.width, bgc.height);
+    const ia = bgImg.width / bgImg.height;          // "cover": Bild fuellt den Bildschirm
+    gl.uniform2f(gl._cover, r > ia ? 1 : r / ia, r > ia ? ia / r : 1); gl.uniform1f(gl._asp, r);
+  }
+}
+function drawBg(t) {
+  if (!bgReady) return;
+  if (gl) { gl.uniform1f(uT, t); gl.drawArrays(gl.TRIANGLES, 0, 3); }
+  else {                                   // Ersatz ohne WebGL: Bild in Streifen mit Wellen-Versatz (oben stark, unten schwach)
+    const c = bgc.getContext("2d"), w = bgc.width, h = bgc.height, sh = 3, ia = bgImg.height / h, pad = 14;
+    for (let y = 0; y < h; y += sh) { const k = Math.max(0, 1 - y / (h * .62)), off = Math.sin(y * .045 + t * 1.9) * (1.2 + 9 * k) + Math.sin(y * .11 - t * 2.6) * 2.5 * k;
+      c.drawImage(bgImg, 0, y * ia, bgImg.width, sh * ia + 1, off - pad, y, w + 2 * pad, sh + 1); }
+  }
+}
+
+/* ---------- Fische: Gruppen schwimmen ueber die ganze Bildbreite, gewendet wird nur ausserhalb des Bildes ---------- */
+const sheets = {}; let fishes = [], groups = [];
+function loadSheets() {
+  return Promise.all(FISH_META.filter(m => CAST[m.id]).map(m => new Promise(res => {   // nicht in CAST = wird gar nicht geladen
+    const im = new Image(); im.onload = () => { sheets[m.id] = im; res(); }; im.onerror = () => res(); im.src = "fish/" + m.id + "_sheet.webp?v=3";
+  })));
+}
+// drei Tiefenebenen: hinten kleiner, langsamer, dunstig blau; vorne groesser, schneller, klarer
+const LAYERS = [{sc: .6, spd: .65, al: 1}, {sc: 1, spd: 1, al: 1}, {sc: 1.4, spd: 1.2, al: 1}];   // al: hintere Fische blenden leicht ins Wasser
+function pickLayer(c) { const r = Math.random(); if (c.kind === "sit" || c.kind === "hide") return 1; if (c.n >= 5) return r < .4 ? 0 : 1; return r < .3 ? 0 : r < .8 ? 1 : 2; }
+function layerZone(g) { return g.li === 0 ? [.30, .60] : g.li === 2 ? [Math.max(g.c.zone[0], .5), .86] : g.c.zone; }
+function pickTy(g) { const z = layerZone(g); g.ty = rnd(z[0], z[1]) * H; }
+function spawn() {
+  fishes = []; groups = [];
+  for (const m of FISH_META) {
+    const c = CAST[m.id]; if (!sheets[m.id] || !c) continue;
+    const baseW = Math.max(55, 215 * Math.pow(m.len / 0.30, SIZE_EXP));        // Breite in px bei 1080p nach echter Laenge (SIZE_EXP)
+    for (let gi = 0; gi < c.groups; gi++) {
+      const li = pickLayer(c), L = LAYERS[li], w = baseW * L.sc;
+      const R = c.kind === "school" ? w * (.5 + .35 * Math.sqrt(c.n)) : c.kind === "loose" ? w * (1.3 + .5 * Math.sqrt(c.n)) : c.kind === "pair" ? w * .7 : 0;
+      const g = {c, li, kind: c.kind, dir: Math.random() < .5 ? -1 : 1, x: rnd(.05, .95) * W, y: 0, ty: 0, tt: rnd(2, 8), pause: 0, R, w,
+        spd: c.speed * L.spd * rnd(.9, 1.1), margin: 0};
+      g.margin = (R + w * 1.1 + 40);
+      if (c.kind === "sit") g.x = rnd(.3, .65) * W;
+      else if (Math.random() < .45) { g.x = g.dir > 0 ? -g.margin * S : W + g.margin * S; g.pause = rnd(2, 40); }   // ein Teil startet ausserhalb und schwimmt zeitversetzt ein (nicht alle gleichzeitig im Bild)
+      pickTy(g); g.y = g.ty;
+      if (c.kind === "hide") initHide(g, c.pair);
+      for (let i = 0; i < c.n; i++) {
+        let ox = 0, oy = 0;
+        if (c.kind === "pair") { ox = (i ? 1 : -1) * w * .6; oy = (i ? 1 : -1) * w * .08; }
+        else if (c.kind === "sit") { ox = i * w * rnd(2.5, 5) * (Math.random() < .5 ? 1 : -1); }
+        else if (c.kind === "hide") { ox = c.n > 1 ? (i ? 1 : -1) * w * .45 : 0; oy = c.n > 1 ? (i ? 1 : -1) * w * .06 : 0; }
+        else if (R) { const a = rnd(0, 6.283), r = R * Math.sqrt(Math.random()); ox = Math.cos(a) * r * 1.25; oy = Math.sin(a) * r * .55; }
+        const f = {m, g, w: w * (c.n > 1 ? rnd(.8, 1.2) : rnd(.92, 1.08)), ph: Math.random(), ox, oy, wp: Math.random() * 6.3, x: g.x + ox * S, y: g.y + oy * S, vx: 0, vy: 0};
+        f.id = fishes.length; fishes.push(f);
+      }
+      groups.push(g);
+    }
+  }
+}
+function hidePt(h) { return [h[0] * W / 1920, h[1] * H / 1080]; }
+function setLeg(g) {                      // Teilstrecke from -> to
+  const f = hidePt(g.from), t = hidePt(g.to); g.len = Math.max(50, Math.hypot(t[0] - f[0], t[1] - f[1])); g.dir = t[0] > f[0] ? 1 : -1; g.bump = (Math.random() < .5 ? -1 : 1) * rnd(15, 50);
+}
+function initHide(g, pair) {
+  const P = HIDE[pair], flip = Math.random() < .5; g.from = flip ? P.b : P.a; g.to = flip ? P.a : P.b; setLeg(g);
+  g.p = Math.random() < .3 ? 0 : rnd(.05, .95); g.pause = g.p === 0 ? rnd(0, 8) : 0; placeHide(g);
+}
+function placeHide(g) { const f = hidePt(g.from), t = hidePt(g.to); g.x = f[0] + (t[0] - f[0]) * g.p; g.y = f[1] + (t[1] - f[1]) * g.p - Math.sin(Math.PI * g.p) * g.bump * S; }
+function updateHide(g, dt) {
+  if (g.pause > 0) { g.pause -= dt; return; }
+  g.p += g.spd * S * dt / g.len;
+  if (g.p >= 1) { g.p = 0; const t = g.from; g.from = g.to; g.to = t; g.pause = rnd(4, 12); setLeg(g); placeHide(g); g.dir = hidePt(g.to)[0] > g.x ? 1 : -1; return; }   // verdeckt: kurz warten, dann gedreht zurueck
+  placeHide(g);
+}
+function updateGroup(g, dt) {
+  if (g.kind === "hide") { updateHide(g, dt); return; }
+  if (g.kind === "sit") return;
+  if (g.pause > 0) { g.pause -= dt; return; }
+  g.x += g.dir * g.spd * S * dt;
+  g.tt -= dt; if (g.tt <= 0) { pickTy(g); g.tt = rnd(5, 12); }
+  const mv = .3 * g.spd * S; g.y += clamp((g.ty - g.y) * .25, -mv, mv) * dt;
+  const m = g.margin * S;
+  if ((g.dir > 0 && g.x > W + m) || (g.dir < 0 && g.x < -m)) { g.dir = -g.dir; g.pause = rnd(6, 45); pickTy(g); g.y = g.ty; g.tt = rnd(5, 12); }   // nach der Wende laenger ausserhalb: nicht alle auf einmal wieder im Bild   // Wende nur ausserhalb des Bildes
+}
+function updateFish(f, dt, t) {
+  const g = f.g; let ox = f.ox, oy = f.oy;
+  if (g.kind === "school" || g.kind === "loose") { ox += Math.sin(t * .35 + f.wp) * g.R * .2; oy += Math.cos(t * .27 + f.wp * 1.3) * g.R * .12; }
+  const k = Math.min(1, dt * 1.6), nx = f.x + (g.x + ox * S - f.x) * k, ny = f.y + (g.y + oy * S - f.y) * k;
+  f.vx = (nx - f.x) / dt; f.vy = (ny - f.y) / dt; f.x = nx; f.y = ny;
+  const sp = Math.hypot(f.vx, f.vy), ref = Math.max(8, g.spd * S);
+  f.ph += dt * (g.kind === "sit" ? .22 : .5 + Math.min(1.6, sp / ref) * .5) * .75;       // Schwimmzyklus in Perioden
+}
+function drawFish(f) {
+  const im = sheets[f.m.id], m = f.m, n = m.n, p = ((f.ph % 1) + 1) % 1 * n, i0 = Math.floor(p) % n, i1 = (i0 + 1) % n, fr = p - Math.floor(p);
+  const dw = f.w * S, dh = dw * m.fh / m.fw, dir = f.g.dir;
+  const a = f.g.kind === "sit" ? 0 : clamp(f.vy / Math.max(Math.abs(f.vx), 30 * S), -.6, .6) * .4 * (dir > 0 ? 1 : -1);
+  fc.save(); fc.translate(f.x, f.y); fc.rotate(a); fc.scale(dir, 1);
+  const hf = f.g.kind === "hide" ? clamp(Math.min(f.g.p, 1 - f.g.p) / .14, 0, 1) : 1, fade = hf * hf * (3 - 2 * hf);   // Revierfische tauchen im Versteck weich aus/ein (nie halb verdeckt stehen)
+  const dr = (i, al) => { fc.globalAlpha = al * fade * LAYERS[f.g.li].al; fc.drawImage(im, (i % 4) * m.fw, ((i / 4) | 0) * m.fh, m.fw, m.fh, -dw / 2, -dh / 2, dw, dh); };
+  dr(i0, 1); if (fr > .02) dr(i1, fr);
+  fc.restore();
+}
+function drawOcclusion() {                     // kopiert das fertige Hintergrundbild (inkl. Wellen/Licht) in Felsen-Umrissen ueber die Fische = Fische sind dahinter
+  const k = BG_SCALE; ctx.globalAlpha = 1;   // (sonst Rest-Alpha vom Schnee -> Verdeckung kaum sichtbar)
+  for (const poly of OCC) {
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; const pts = poly.map(([x, y]) => { const X = x * W / 1920, Y = y * H / 1080; x0 = Math.min(x0, X); y0 = Math.min(y0, Y); x1 = Math.max(x1, X); y1 = Math.max(y1, Y); return [X, Y]; });
+    ctx.save(); ctx.beginPath(); pts.forEach(([X, Y], i) => i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y)); ctx.closePath(); ctx.clip();
+    ctx.drawImage(bgc, x0 * k, y0 * k, (x1 - x0) * k, (y1 - y0) * k, x0, y0, x1 - x0, y1 - y0); ctx.restore();
+  }
+}
+function drawAllFish() {                       // hinten -> vorn, innerhalb einer Ebene von oben nach unten; Felsen verdecken Ebene 0/1
+  fishes.sort((a, b) => a.g.li - b.g.li || a.y - b.y);
+  const nearHide = f => f.g.kind === "hide" && Math.min(f.g.p, 1 - f.g.p) < .25;   // nur am Versteck hinter Fels; unterwegs davor (sonst sieht der Fisch zerteilt aus)
+  for (const f of fishes) if (nearHide(f)) drawFish(f);
+  drawOcclusion();
+  for (const f of fishes) if (!nearHide(f)) drawFish(f);
+  fc.globalAlpha = 1;
+}
+/* ---------- Blasen & Schwebeteilchen ---------- */
+// Selten: aus einer Ritze im Sand loest sich alle paar Dutzend Sekunden eine kurze Perlenkette kleiner Blasen
+const bubbles = []; let bubT = rnd(2, 5);
+function updateBubbles(dt) {
+  bubT -= dt;
+  if (bubT <= 0) {
+    bubT = rnd(7, 18);
+    const V = [[.20, .90], [.36, .80], [.52, .87], [.66, .72], [.80, .85], [.10, .78]];   // feste Ritzen im Riff, auch weiter hinten (hoeher im Bild)
+    const n = Math.random() < .35 ? 2 : 1;
+    for (let q = 0; q < n; q++) {
+      const v = V[Math.random() * V.length | 0], sx = v[0] + rnd(-.02, .02), sy = v[1], k = 4 + (Math.random() * 8 | 0), sc = sy < .8 ? .7 : 1;
+      for (let i = 0; i < k; i++) bubbles.push({x: sx * W, y: sy * H + i * rnd(18, 40) * S * sc, r: rnd(1.2, 3.2) * S * sc, ph: Math.random() * 6, a: rnd(.35, .6)});
+      Audio.bubbles(sx, Math.min(k, 3));
+    }
+  }
+  for (let i = bubbles.length - 1; i >= 0; i--) {
+    const b = bubbles[i], up = 38 + b.r * 9 / S;                                   // groessere Blasen steigen schneller
+    b.y -= up * S * dt; b.r += dt * .16 * S; b.ph += dt * (1.6 + 4 / (b.r / S + 1)); b.x += Math.sin(b.ph) * (6 + b.r / S * 1.5) * dt * S;
+    if (b.y < .05 * H) b.a -= dt * .8; if (b.a <= 0) bubbles.splice(i, 1);
+  }
+}
+function drawBubbles() {
+  ctx.lineWidth = Math.max(.8, 1 * S);
+  for (const b of bubbles) {
+    ctx.globalAlpha = b.a * .75; ctx.strokeStyle = "rgba(215,240,250,.95)"; ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 6.2832); ctx.stroke();
+    ctx.globalAlpha = b.a * .09; ctx.fillStyle = "#d6f0ff"; ctx.fill();
+    ctx.globalAlpha = b.a * .9; ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(b.x - b.r * .38, b.y - b.r * .38, Math.max(.6, b.r * .2), 0, 6.2832); ctx.fill();
+  }
+}
+const snow = Array.from({length: 55}, () => ({x: Math.random(), y: Math.random(), z: rnd(.3, 1), v: rnd(3, 8)}));
+function drawSnow(t, dt) {
+  ctx.fillStyle = "#dff4ff";
+  for (const s of snow) {
+    s.y += s.v * dt / 1080 * s.z; s.x += Math.sin(t * .3 + s.y * 9 + s.z * 5) * dt * .006 * s.z; if (s.y > 1) { s.y = 0; s.x = Math.random(); }
+    ctx.globalAlpha = .08 + .16 * s.z; ctx.fillRect(s.x * W, s.y * H, 1.6 * S * s.z + .6, 1.6 * S * s.z + .6);
+  }
+}
+
+/* ---------- Ton (synthetisch, Web Audio) ---------- */
+const Audio = (() => {
+  let ac = null, master = null, on = false, started = false;
+  function noise(type) { const len = ac.sampleRate * 4, b = ac.createBuffer(1, len, ac.sampleRate), d = b.getChannelData(0); let l = 0;
+    for (let i = 0; i < len; i++) { const w = Math.random() * 2 - 1; if (type === "brown") { l = (l + .02 * w) / 1.02; d[i] = l * 3.5; } else d[i] = w; }
+    const s = ac.createBufferSource(); s.buffer = b; s.loop = true; return s; }
+  function lfo(freq, depth, target) { const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = freq; g.gain.value = depth; o.connect(g); g.connect(target); o.start(); }
+  function start() {
+    ac = new (window.AudioContext || window.webkitAudioContext)(); master = ac.createGain(); master.gain.value = 0; master.connect(ac.destination);
+    // 1) tiefes Unterwasser-Rauschen mit langsamem Wogen
+    const n1 = noise("brown"), f1 = ac.createBiquadFilter(), g1 = ac.createGain(); f1.type = "lowpass"; f1.frequency.value = 380; g1.gain.value = .55;
+    n1.connect(f1); f1.connect(g1); g1.connect(master); n1.start(); lfo(.07, 140, f1.frequency); lfo(.05, .12, g1.gain);
+    // 2) feines Plaetschern / Wellen an der Oberflaeche
+    const n2 = noise("white"), f2 = ac.createBiquadFilter(), g2 = ac.createGain(); f2.type = "bandpass"; f2.frequency.value = 1100; f2.Q.value = .7; g2.gain.value = .035;
+    n2.connect(f2); f2.connect(g2); g2.connect(master); n2.start(); lfo(.11, .03, g2.gain); lfo(.043, 350, f2.frequency);
+    // 3) sehr leiser, weicher Klangteppich
+    for (const [fq, gv] of [[110, .018], [165.2, .012], [220.5, .008]]) { const o = ac.createOscillator(), g = ac.createGain(); o.type = "sine"; o.frequency.value = fq; g.gain.value = gv; o.connect(g); g.connect(master); o.start(); lfo(.06 + fq / 4000, gv * .6, g.gain); }
+    started = true;
+  }
+  function setOn(v) { on = v; if (!ac) return; if (ac.state === "suspended") ac.resume(); master.gain.cancelScheduledValues(ac.currentTime); master.gain.setTargetAtTime(v ? .5 : 0, ac.currentTime, 1.2); }
+  function bubble(pan) {
+    if (!on || !ac) return; const t = ac.currentTime + rnd(0, .25), o = ac.createOscillator(), g = ac.createGain(), f = ac.createBiquadFilter(), p = ac.createStereoPanner ? ac.createStereoPanner() : null, f0 = rnd(260, 820);
+    o.type = "sine"; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f0 * rnd(1.5, 2.1), t + .09);
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(rnd(.05, .12), t + .008); g.gain.exponentialRampToValueAtTime(.0005, t + .13);
+    f.type = "lowpass"; f.frequency.value = 2400; o.connect(f); f.connect(g); if (p) { p.pan.value = pan; g.connect(p); p.connect(master); } else g.connect(master);
+    o.start(t); o.stop(t + .16);
+  }
+  return {
+    toggle() { if (!started) start(); setOn(!on); return on; },
+    isOn: () => on,
+    bubbles(x, k) { if (!on) return; for (let i = 0; i < k; i++) setTimeout(() => bubble(clamp(x * 2 - 1, -1, 1)), i * rnd(80, 220)); }
+  };
+})();
+
+/* ---------- Hinweise, Eingabe, Dauerbetrieb ---------- */
+const msg = $("msg"); let msgT = 0;
+function say(t, ms) { msg.textContent = t; msg.style.opacity = 1; clearTimeout(msgT); msgT = setTimeout(() => msg.style.opacity = 0, ms || 4000); }
+function goFull() { const d = document.documentElement, f = d.requestFullscreen || d.webkitRequestFullscreen || d.mozRequestFullScreen;
+  if (f && !(document.fullscreenElement || document.webkitFullscreenElement)) { try { const p = f.call(d); if (p && p.catch) p.catch(() => {}); } catch (e) {} } }
+let firstPress = true;
+function toggleSound() {
+  if (firstPress) { firstPress = false; goFull(); const on = Audio.toggle(); say("Vollbild und Ton an  (OK-Taste = Ton aus/an)", 3500); return; }
+  const on = Audio.toggle(); say(on ? "Ton an  (OK-Taste = aus)" : "Ton aus  (OK-Taste = an)", 2500);
+}
+addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " " || e.key === "m" || e.key === "M" || e.key === "MediaPlayPause" || e.keyCode === 179) { e.preventDefault(); toggleSound(); } });
+addEventListener("pointerdown", toggleSound);
+addEventListener("resize", layout);
+let lock = null; async function wake() { try { if (navigator.wakeLock) lock = await navigator.wakeLock.request("screen"); } catch (e) {} }
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") wake(); }); wake();
+setTimeout(() => location.reload(), 6 * 3600 * 1000);         // gegen Speicherlecks im Dauerbetrieb
+
+/* ---------- Hauptschleife (30 fps) ---------- */
+let last = 0, acc = 0, T = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(.1, (now - last) / 1000); last = now; acc += dt; if (acc < 1 / 31) return;
+  const step = acc; acc = 0; T += step;
+  drawBg(T * 0.5);   // Wasser/Licht halb so schnell
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, W, H);
+  for (const g of groups) updateGroup(g, step);
+  for (const f of fishes) updateFish(f, step, T);
+  updateBubbles(step);
+  drawSnow(T, step);
+  drawAllFish();
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; drawBubbles(); ctx.globalAlpha = 1;
+}
+const glOK = initGL(); layout();
+if (location.search.indexOf("dbg") >= 0) window.__aq = {get fishes() { return fishes; }, get groups() { return groups; }, hide: HIDE};   // nur Test (?dbg)
+loadSheets().then(() => { spawn(); requestAnimationFrame(frame); say("OK-Taste drücken: Vollbild und Ton einschalten", 12000); });
+})();
+</script>
+</body>
+</html>
