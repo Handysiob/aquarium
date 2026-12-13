@@ -9,4 +9,11 @@ a:focus,a:hover{outline-color:#7fd8ff;transform:scale(1.03)}
 #ver{position:fixed;right:1.2vw;bottom:1vh;font:500 clamp(12px,1.3vw,20px) system-ui,sans-serif;color:#9fc7d4;opacity:.8}
 </style></head><body><main>
 <a id="r" href="riff/" autofocus>Riff</a><a id="f" href="fluss/">Fluss</a>
-</main><div id="ver">v3</div></body></html>
+</main><div id="ver">v3</div>
+<script>
+// Zeigt den neuesten Commit von GitHub (= zuletzt veroeffentlichter Stand); ohne Netz/API bleibt die feste Nummer stehen
+fetch("https://api.github.com/repos/Handysiob/aquarium/commits/main").then(function(r){return r.json()}).then(function(c){
+  var d=new Date(c.commit.committer.date), p=function(n){return ("0"+n).slice(-2)};
+  document.getElementById("ver").textContent="v3 · "+c.sha.slice(0,7)+" · "+p(d.getDate())+"."+p(d.getMonth()+1)+"."+d.getFullYear()+" "+p(d.getHours())+":"+p(d.getMinutes());
+}).catch(function(){});
+</script></body></html>
