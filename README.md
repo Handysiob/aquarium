@@ -1,4 +1,4 @@
-﻿# Aquarium (Riff + Fluss) für den Fire TV Stick
+# Aquarium (Riff + Fluss) für den Fire TV Stick
 
 Zwei selbstlaufende Aquarien als Webseite: **Riff** (Meer) und **Fluss** (Süßwasser). Keine Steuerung, kein Futter, kein Szenenwechsel.
 Die Fische sind aus Fotos gebaute 3D-Modelle, vorgerendert als Sprite-Sheets (`*_sheet.webp`). Hintergrund, Wasserbewegung und Licht laufen live im Browser (WebGL), der Ton wird synthetisch erzeugt (Meeresrauschen im Riff, Bachlauf im Fluss).
@@ -35,6 +35,7 @@ Die Szene wird höchstens in 1280 Pixeln Breite berechnet und aufs Bild hochskal
 ## Versionen
 Bei jeder Änderung die Zahl in `index.html` (`<div id="ver">`) um eins erhöhen.
 - v2: Fluss-Szene neu, Verstecken entfernt, Qualitätsregelung, Bachlauf-Ton, ruhigeres Wasser/Licht.
+- v3: Riff: Feenbarsch, Grundel und Kardinalbarsch entfernt (weniger Fische für den Fire TV Stick).
 
 ## Quellen
 - Fisch-Texturen: Wikimedia Commons (Lizenzen siehe `c:\_Repos\fisch\ref\QUELLEN.txt`; mehrere CC BY 2.5 mit Namensnennung: Williams, Carpenter, Van Tassell et al., PLoS ONE 2010). Wenn die Seite öffentlich ist, die Namensnennung dort aufführen (z. B. in der README des Repositorys).
